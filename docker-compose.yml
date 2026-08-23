@@ -1,0 +1,29 @@
+services:
+  parcelpilot:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: sqlite:///./parcelpilot.db
+      DATASET_PATH: candidate_pack/AI Agent Assessment - Candidate Pack/ParcelPilot_Assessment_Data.xlsx
+      DOCUMENTS_PATH: candidate_pack/AI Agent Assessment - Candidate Pack
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY}
+      MISTRAL_MODEL: ${MISTRAL_MODEL:-mistral-large-latest}
+      MISTRAL_EMBEDDING_MODEL: ${MISTRAL_EMBEDDING_MODEL:-mistral-embed}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-parcelpilot_documents}
+    volumes:
+      - parcelpilot-data:/app/data
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.0
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+volumes:
+  parcelpilot-data:
+  qdrant-data:

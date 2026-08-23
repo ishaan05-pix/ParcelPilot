@@ -1,0 +1,2 @@
+The executable ingestion entry point lives in scripts/ingest.py.
+
