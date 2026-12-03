@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.planner import Intent, extract_intent
@@ -36,6 +36,9 @@ from app.domain.source_resolution import applicable_sources
 from app.retrieval.service import DocumentRetriever
 
 
+logger = logging.getLogger("parcelpilot.agent")
+
+
 def snapshot_time(db: Session) -> datetime:
     value = db.get(DatasetMeta, "snapshot_time")
     if not value:
@@ -58,6 +61,7 @@ class AgentEngine:
         self.llm_provider = llm_provider
         self.state = AgentState(user_context=user)
         self.ctx = ToolContext(db=db, user=user, snapshot_time=snapshot_time(db), retriever=retriever)
+        self.created_action: Action | None = None
 
     def handle(self, message: str) -> dict[str, Any]:
         intent = extract_intent(message)
@@ -85,9 +89,15 @@ class AgentEngine:
         except AuthorizationError:
             answer, confidence = "I can’t provide that record because it is outside your authorized account context.", "high"
         except Exception:
+            logger.exception("Agent workflow failed for intent %s", intent.name)
             answer, confidence = "I couldn’t retrieve the required operational data right now, so I can’t safely determine the answer.", "low"
         pending = self._pending_action()
-        answer = synthesize_answer(self.llm_provider, message, answer, self._unique_sources())
+        try:
+            answer = synthesize_answer(self.llm_provider, message, answer, self._unique_sources())
+        except Exception:
+            # The deterministic draft is authoritative; the LLM only rewrites it for clarity.
+            # If the rewrite fails, return the draft instead of failing the whole request.
+            logger.exception("Answer synthesis failed; returning deterministic draft")
         self.state.final_answer = answer
         self.state.confidence = confidence
         self.state.retrieved_sources = self._unique_sources()
@@ -154,6 +164,7 @@ class AgentEngine:
         account = get_account(self.ctx, ticket["account_id"])
         severity, reason = classify_severity(ticket["subject"] + " " + ticket["description"])
         action = create_escalation_tool(self.ctx, ticket, severity, reason)
+        self.created_action = action
         return f"I prepared a {severity} escalation for {intent.ticket_id} ({account['account_name']}). {reason} No state-changing action has executed yet. Please confirm with the action card or POST /api/actions/{action.action_id}/confirm.", "high"
 
     def _product(self, message: str) -> tuple[str, str]:
@@ -208,8 +219,10 @@ class AgentEngine:
         return list(unique.values())
 
     def _pending_action(self) -> dict[str, Any] | None:
-        action = self.db.scalar(select(Action).where(Action.status == "PROPOSED", Action.user_id == self.user.user_id).order_by(Action.created_at.desc()))
-        if not action:
+        # Only surface an action proposed by *this* request. Re-surfacing the user's latest
+        # PROPOSED action on every reply attached old confirmation cards to unrelated answers.
+        action = self.created_action
+        if not action or action.status != "PROPOSED":
             return None
         payload = json.loads(action.payload_json)
         return {"id": action.action_id, "type": action.action_type, "status": action.status, "target_id": action.target_id, "summary": f"{payload['severity']} escalation for {payload['ticket_id']}: {payload['summary']}"}

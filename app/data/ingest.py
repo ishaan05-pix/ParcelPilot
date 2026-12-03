@@ -27,11 +27,22 @@ def parse_dt(value: object) -> datetime | None:
 
 
 def parse_bool(value: object) -> bool | None:
+    """Parse a tri-state flag. Blank/unrecognised values are unknown (None), never False.
+
+    The sheets are read with ``fillna("")``, so a missing fault flag arrives as "". Treating that
+    as False would turn "carrier fault unknown" into "carrier not at fault" and produce a confident
+    "not eligible" answer where the SOP says not to decide.
+    """
     if value is None or value is pd.NaT or str(value) == "NaT" or pd.isna(value):
         return None
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() in {"true", "1", "yes"}
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes", "y"}:
+        return True
+    if normalized in {"false", "0", "no", "n"}:
+        return False
+    return None
 
 
 def _clean(value: object) -> str | None:
@@ -106,6 +117,17 @@ def chunk_text(text: str, size: int = 900, overlap: int = 120) -> list[str]:
     return chunks
 
 
+EMBED_BATCH_SIZE = 16
+
+
+def embed_in_batches(embedder: object, texts: list[str], batch_size: int = EMBED_BATCH_SIZE) -> list[list[float]]:
+    """Embed in bounded batches so a larger document pack does not exceed the provider's per-request limit."""
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), batch_size):
+        vectors.extend(embedder.embed(texts[start:start + batch_size]))
+    return vectors
+
+
 def ingest(
     workbook: Path | None = None,
     documents_dir: Path | None = None,
@@ -140,7 +162,7 @@ def ingest(
         for _, row in accounts_df.iterrows():
             db.add(Account(
                 account_id=str(row.account_id), account_name=str(row.account_name), plan=str(row.plan),
-                status=str(row.status), csm=_clean(row.csm), contract_file=_clean(row.contract_file),
+                status=str(row.status), csm=_clean(row.csm) or None, contract_file=_clean(row.contract_file) or None,
                 premium_support=parse_bool(row.premium_support) or False, notes=_clean(row.notes),
             ))
         for _, row in orders_df.iterrows():
@@ -175,7 +197,7 @@ def ingest(
         vector_store = vector_store or QdrantVectorStore()
         documents = list(db.query(Document).all())
         records, texts = qdrant_records(documents)
-        vectors = embedder.embed(texts)
+        vectors = embed_in_batches(embedder, texts)
         vector_store.reset_collection()
         vector_store.upsert(records, vectors)
         db.commit()

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pathlib import Path
+
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -92,19 +94,23 @@ def cancel(action_id: str, request: ActionCancelRequest, db: Session = Depends(g
 
 
 @app.get("/api/internal/dashboard")
-def dashboard(user_id: str = "user-support-001", db: Session = Depends(get_db)) -> dict:
+def dashboard(user_id: str, db: Session = Depends(get_db)) -> dict:
     if not authenticated_user(user_id).is_internal:
         raise HTTPException(status_code=403, detail="Internal support role required")
     return build_dashboard(db)
 
 
-frontend_dir = settings.dataset_path.parent.parent.parent / "frontend" / "static"
+# Resolve the frontend from the package location, not from DATASET_PATH, so pointing the
+# dataset elsewhere does not silently remove the UI.
+frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "static"
 if frontend_dir.exists():
     app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
 
 
 @app.get("/{path:path}")
 def frontend(path: str = ""):
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not found")
     index = frontend_dir / "index.html"
     if index.exists():
         return FileResponse(index)

@@ -6,10 +6,10 @@ from pydantic import BaseModel
 
 
 class ActionConfirmRequest(BaseModel):
-    user_id: str = "user-northstar-001"
+    user_id: str
     confirmation: Literal["yes"]
 
 
 class ActionCancelRequest(BaseModel):
-    user_id: str = "user-northstar-001"
+    user_id: str
 
