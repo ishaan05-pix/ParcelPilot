@@ -1,6 +1,54 @@
-const state = { userId: 'user-northstar-001', view: 'chat' };
+const state = { userId: 'user-northstar-001', view: 'chat', busy: false };
 const $ = s => document.querySelector(s);
 const conversation = $('#conversation');
+const welcomeHtml = conversation.innerHTML;
+
+// Demo prompts that make sense for the account you are acting as.
+const SUGGESTIONS = {
+  'user-northstar-001': [
+    ['Cancellation decision', 'Can Northstar cancel ORD-1001 without a cancellation fee?'],
+    ['Ticket urgency', 'Is TKT-501 urgent?'],
+    ['Known issue', 'The SwiftShip driver picked up my order 10 minutes ago but it still says BOOKED.'],
+    ['Authorization check', 'Show me ORD-2001.'],
+  ],
+  'user-lumenworks-001': [
+    ['Service credit', 'Does LumenWorks qualify for a service credit for ORD-2002?'],
+    ['Cancellation fee', 'Can LumenWorks cancel ORD-2001?'],
+    ['Bulk upload', 'Is a 4,200 row CSV supported for LumenWorks?'],
+    ['Ticket urgency', 'Is TKT-502 urgent?'],
+  ],
+  'user-beacon-001': [
+    ['Cancellation decision', 'Can Beacon cancel ORD-3001?'],
+    ['Bulk upload', 'Can I bulk upload a 1,000 row CSV?'],
+    ['Ticket urgency', 'Is TKT-503 urgent?'],
+    ['My orders', 'Show me my orders'],
+  ],
+  'user-support-001': [
+    ['Security ticket', 'Is TKT-505 urgent?'],
+    ['Outage ticket', 'Is TKT-501 urgent?'],
+    ['Escalate', 'Escalate TKT-505.'],
+    ['All tickets', 'Show me all tickets'],
+  ],
+};
+
+function renderSuggestions() {
+  const box = $('#suggestions');
+  if (!box) return;
+  box.replaceChildren(...(SUGGESTIONS[state.userId] || []).map(([label, prompt]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.dataset.suggestion = prompt;
+    b.addEventListener('click', () => send(prompt));
+    return b;
+  }));
+}
+
+function resetConversation() {
+  // Another account's answers must not stay on screen after switching context.
+  conversation.innerHTML = welcomeHtml;
+  renderSuggestions();
+}
 
 // Every value interpolated into innerHTML goes through esc(): ticket subjects come from customers,
 // excerpts come from PDFs, and summaries come from tool output. None of it is trusted markup.
@@ -16,6 +64,14 @@ async function postJson(url, body) {
 function errorText(result) {
   const detail = result.data?.detail;
   if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && detail.length) {
+    const first = detail[0];
+    if (first?.type === 'string_too_long') return 'Your message is too long. Please keep it under 4,000 characters.';
+    if (first?.type === 'string_too_short') return 'Please type a message first.';
+    if (first?.msg) return first.msg;
+  }
+  if (result.status === 401) return 'Your session is not recognised. Pick a user context and try again.';
+  if (result.status >= 500) return 'The support service hit an internal error. Please try again.';
   return `Request failed (HTTP ${result.status}).`;
 }
 
@@ -65,34 +121,56 @@ function renderEvidence(row, data) {
   row.querySelector('div>div').appendChild(evidence);
 }
 
+function setBusy(busy) {
+  state.busy = busy;
+  const button = $('button.send');
+  button.disabled = busy;
+  button.setAttribute('aria-busy', String(busy));
+  document.querySelectorAll('#suggestions button').forEach(b => { b.disabled = busy; });
+}
+
 async function send(message) {
-  if (!message.trim()) return;
+  if (state.busy || !message.trim()) return;
+  setBusy(true);
   addMessage(message, 'user');
   $('#message').value = '';
   const row = addMessage('Working through the source pack…', 'assistant');
+  const userAtSend = state.userId;
   try {
     const result = await postJson('/api/chat', { message, user_id: state.userId });
     if (!result.ok) {
       row.querySelector('.bubble').textContent = `The support service returned an error: ${errorText(result)}`;
       return;
     }
+    if (userAtSend !== state.userId || !row.isConnected) return; // context changed mid-request
     row.querySelector('.bubble').textContent = result.data.answer;
     renderEvidence(row, result.data);
   } catch (e) {
     row.querySelector('.bubble').textContent = 'I could not reach the support service. Check that the backend is running.';
+  } finally {
+    setBusy(false);
   }
 }
 
 $('#chat-form').addEventListener('submit', e => { e.preventDefault(); send($('#message').value); });
-document.querySelectorAll('[data-suggestion]').forEach(b => b.addEventListener('click', () => send(b.dataset.suggestion)));
+$('#message').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    send($('#message').value);
+  }
+});
 $('#user-select').addEventListener('change', e => {
   state.userId = e.target.value;
-  loadUsers();
+  setBusy(false);
+  renderSuggestions();
+loadUsers();
+  resetConversation();
   if (state.view === 'dashboard') loadDashboard();
 });
 document.querySelectorAll('.nav-item').forEach(b => b.addEventListener('click', () => {
-  document.querySelectorAll('.nav-item').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(x => { x.classList.remove('active'); x.removeAttribute('aria-current'); });
   b.classList.add('active');
+  b.setAttribute('aria-current', 'page');
   state.view = b.dataset.view;
   $('#chat-view').classList.toggle('hidden', state.view !== 'chat');
   $('#dashboard-view').classList.toggle('hidden', state.view !== 'dashboard');
@@ -150,9 +228,10 @@ async function loadDashboard() {
     </div>
     <div class="dash-panel"><h3>Issue clusters</h3><div class="cluster-list">${d.issue_clusters.map(c => `<div class="cluster"><strong>${esc(c.count)}</strong>${esc(c.cluster.replaceAll('_', ' '))}</div>`).join('')}</div></div>
     <div class="dash-panel"><h3>Priority queue <span class="muted">Snapshot ${esc(d.snapshot_time)}</span></h3>
-      <table class="ticket-table"><thead><tr><th>Ticket</th><th>Account</th><th>Issue</th><th>Severity</th><th>SLA</th></tr></thead>
-      <tbody>${d.tickets.map(t => `<tr><td><strong>${esc(t.ticket_id)}</strong></td><td>${esc(t.account_name)}</td><td>${esc(t.subject)}</td><td><span class="pill ${esc(String(t.severity).toLowerCase())}">${esc(t.severity)}</span></td><td>${t.sla.breached ? 'BREACHED' : t.sla.risk ? 'At risk' : 'On track'}</td></tr>`).join('')}</tbody></table>
+      <div class="table-scroll"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Account</th><th>Issue</th><th>Severity</th><th>SLA</th></tr></thead>
+      <tbody>${d.tickets.map(t => `<tr class="${t.sla.closed ? 'closed' : ''}"><td><strong>${esc(t.ticket_id)}</strong></td><td>${esc(t.account_name)}</td><td>${esc(t.subject)}</td><td><span class="pill ${esc(String(t.severity).toLowerCase())}">${esc(t.severity)}</span></td><td>${t.sla.closed ? '<span class="muted-cell">Closed</span>' : t.sla.breached ? '<strong class="breach">Breached</strong>' : t.sla.risk ? 'At risk' : 'On track'}</td></tr>`).join('')}</tbody></table></div>
     </div>`;
 }
 
+renderSuggestions();
 loadUsers();

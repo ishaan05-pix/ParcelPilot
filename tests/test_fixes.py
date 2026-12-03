@@ -93,3 +93,104 @@ def test_unknown_api_route_is_404_not_frontend(db):
         assert client.get("/").status_code == 200
     finally:
         api.app.dependency_overrides.clear()
+
+
+# --- Business-hour SLA accounting -------------------------------------------------------------
+
+from datetime import datetime  # noqa: E402
+
+from app.agent.planner import extract_intent  # noqa: E402
+from app.domain.agreement_rules import AgreementOverrides  # noqa: E402
+from app.domain.service_credit import calculate_service_credit  # noqa: E402
+from app.domain.sla import BusinessCalendar, calculate_sla  # noqa: E402
+from app.services.action_service import cancel_action, confirm_action  # noqa: E402
+
+CAL = BusinessCalendar()
+
+
+def test_business_hours_do_not_accrue_over_weekend():
+    # Friday 17:00 -> Monday 10:00 is 1h (Fri) + 1h (Mon) of business time, not 65 wall-clock hours.
+    result = calculate_sla("Growth", "P1", datetime(2026, 8, 14, 17), datetime(2026, 8, 17, 10), calendar=CAL)
+    assert result.elapsed_minutes == 120 and result.business_time
+    assert result.breached is False and result.risk is True
+
+
+def test_business_target_breaches_after_business_time():
+    result = calculate_sla("Growth", "P1", datetime(2026, 8, 17, 9), datetime(2026, 8, 17, 11, 30), calendar=CAL)
+    assert result.breached
+
+
+def test_24x7_minute_targets_stay_wall_clock():
+    # Enterprise P1 is "30 minutes, 24x7": a Sunday ticket still breaches.
+    result = calculate_sla("Enterprise", "P1", datetime(2026, 8, 16, 8, 30), datetime(2026, 8, 16, 11), calendar=CAL)
+    assert result.breached and not result.business_time
+
+
+def test_business_day_uses_business_window():
+    result = calculate_sla("Standard", "P2", datetime(2026, 8, 17, 9), datetime(2026, 8, 17, 17, 59), calendar=CAL)
+    assert not result.breached  # 1 business day = 9 business hours by default
+
+
+# --- Northstar monthly cap is not a per-credit cap ---------------------------------------------
+
+def test_monthly_cap_is_not_applied_per_credit():
+    from app.data.models import Order
+    order = Order(order_id="x", account_id="ACCT-001", status="BOOKED", booked_at=datetime(2026, 1, 1),
+                  pickup_window_end=datetime(2026, 1, 1, 10), shipment_fee_inr=4000, carrier_fault=True, customer_fault=False)
+    agreement = AgreementOverrides(service_credit_monthly_cap_inr=5000)
+    decision = calculate_service_credit(order, datetime(2026, 1, 1, 13), agreement)
+    assert decision.credit_inr == 400 and "per month" in decision.reason
+
+
+def test_northstar_agreement_parses_monthly_cap(db):
+    from app.agent.tools import ToolContext, get_agreement_overrides
+    ctx = ToolContext(db=db, user=get_user_context("user-northstar-001"), snapshot_time=datetime(2026, 8, 16, 11), retriever=FixtureRetriever(db))
+    overrides = get_agreement_overrides(ctx, "ACCT-001")
+    assert overrides.service_credit_monthly_cap_inr == 5000 and overrides.service_credit_cap_inr is None
+
+
+# --- Planner routing -----------------------------------------------------------------------------
+
+def test_cancel_escalation_is_not_order_cancellation():
+    assert extract_intent("Cancel the escalation for TKT-501").name == "escalation"
+
+
+def test_credit_card_is_not_service_credit():
+    assert extract_intent("Can I update the credit card on file?").name != "service_credit"
+
+
+def test_late_pickup_routes_to_service_credit():
+    assert extract_intent("ORD-2002 had a missed pickup, do we get anything?").name == "service_credit"
+
+
+# --- Product answers -------------------------------------------------------------------------------
+
+def test_internal_user_bulk_upload_question_is_not_authorization_error(db):
+    result = _agent(db, "user-support-001").handle("What is the bulk upload CSV row limit?")
+    assert "5,000" in result["answer"] and "authorized account context" not in result["answer"]
+
+
+def test_csv_over_limit_is_rejected(db):
+    result = _agent(db, "user-lumenworks-001").handle("Can I bulk upload a 6,000 row CSV?")
+    assert "exceeds" in result["answer"]
+
+
+# --- Actions cannot be executed twice -----------------------------------------------------------
+
+def test_action_cannot_be_confirmed_twice(db):
+    import pytest
+    action_id = _agent(db).handle("Escalate TKT-501.")["pending_action"]["id"]
+    user = get_user_context("user-northstar-001")
+    confirm_action(db, action_id, user)
+    with pytest.raises(ValueError):
+        confirm_action(db, action_id, user)
+    with pytest.raises(ValueError):
+        cancel_action(db, action_id, user)
+
+
+def test_action_lifecycle_is_audited(db):
+    from app.data.models import AuditLog
+    action_id = _agent(db).handle("Escalate TKT-501.")["pending_action"]["id"]
+    cancel_action(db, action_id, get_user_context("user-northstar-001"))
+    events = [row.event for row in db.query(AuditLog).all()]
+    assert "action_proposed" in events and "action_cancelled" in events

@@ -4,6 +4,7 @@ import json
 import uuid
 from datetime import datetime
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.security import UserContext
@@ -11,7 +12,22 @@ from app.data.models import Action, AuditLog
 from app.domain.authorization import AuthorizationError
 
 
-CONFIRMATION_WORDS = {"yes", "y", "confirm", "confirmed", "create it", "do it", "proceed"}
+def _audit(db: Session, user: UserContext, event: str, details: dict) -> None:
+    db.add(AuditLog(
+        request_id=str(uuid.uuid4()), user_id=user.user_id, account_id=user.account_id,
+        intent="escalation", event=event, details_json=json.dumps(details), created_at=datetime.now(),
+    ))
+
+
+def _claim(db: Session, action_id: str, new_status: str, **values) -> bool:
+    """Move a PROPOSED action to new_status atomically, so a double click cannot execute it twice."""
+    result = db.execute(
+        update(Action)
+        .where(Action.action_id == action_id, Action.status == "PROPOSED")
+        .values(status=new_status, **values)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
 
 
 def create_proposed_escalation(db: Session, user: UserContext, ticket_id: str, severity: str, summary: str) -> Action:
@@ -24,6 +40,7 @@ def create_proposed_escalation(db: Session, user: UserContext, ticket_id: str, s
         created_at=datetime.now(),
     )
     db.add(action)
+    _audit(db, user, "action_proposed", {"action_id": action.action_id, "ticket_id": ticket_id, "severity": severity})
     db.commit()
     db.refresh(action)
     return action
@@ -33,19 +50,16 @@ def confirm_action(db: Session, action_id: str, user: UserContext) -> dict:
     action = db.get(Action, action_id)
     if not action or (not user.is_internal and action.account_id != user.account_id):
         raise AuthorizationError("Action access denied")
-    if action.status != "PROPOSED":
+    now = datetime.now()
+    if not _claim(db, action_id, "EXECUTED", confirmed_at=now, executed_at=now):
+        db.rollback()
+        db.refresh(action)
         raise ValueError(f"Action is {action.status} and cannot be confirmed")
-    action.status = "CONFIRMED"
-    action.confirmed_at = datetime.now()
-    action.status = "EXECUTED"
-    action.executed_at = datetime.now()
     result = {"created": True, "escalation_id": f"ESC-{uuid.uuid4().hex[:8].upper()}", "target_id": action.target_id}
-    action.result_json = json.dumps(result)
-    db.add(AuditLog(
-        request_id=str(uuid.uuid4()), user_id=user.user_id, account_id=user.account_id,
-        intent="escalation", event="action_executed", details_json=json.dumps(result), created_at=datetime.now(),
-    ))
+    db.execute(update(Action).where(Action.action_id == action_id).values(result_json=json.dumps(result)).execution_options(synchronize_session=False))
+    _audit(db, user, "action_executed", {"action_id": action_id, **result})
     db.commit()
+    db.refresh(action)
     return result
 
 
@@ -53,8 +67,11 @@ def cancel_action(db: Session, action_id: str, user: UserContext) -> None:
     action = db.get(Action, action_id)
     if not action or (not user.is_internal and action.account_id != user.account_id):
         raise AuthorizationError("Action access denied")
-    if action.status != "PROPOSED":
+    if not _claim(db, action_id, "CANCELLED"):
+        db.rollback()
+        db.refresh(action)
         raise ValueError(f"Action is {action.status} and cannot be cancelled")
-    action.status = "CANCELLED"
+    _audit(db, user, "action_cancelled", {"action_id": action_id, "target_id": action.target_id})
     db.commit()
+    db.refresh(action)
 

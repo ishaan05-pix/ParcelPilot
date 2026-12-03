@@ -42,6 +42,6 @@ The production path intentionally has no local LLM or lexical fallback: startup 
 
 ## Latest verification
 
-- `python -m pytest -q`: 29 passed
+- `python -m pytest -q`: 49 passed (29 original + 20 regression tests for the fixes in docs/FRONTEND_TEST_REPORT.md)
 - `python -m compileall -q app scripts tests`: passed
 - `python scripts/evaluate.py` against configured Mistral + Qdrant Cloud: 5/5 passed
