@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = None
-    user_id: str = "user-northstar-001"
+    user_id: str = Field(min_length=1)
 
 
 class Source(BaseModel):

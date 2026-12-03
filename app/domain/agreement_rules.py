@@ -11,6 +11,7 @@ class AgreementOverrides:
     service_credit_threshold_hours: float | None = None
     service_credit_amount_inr: int | None = None
     service_credit_cap_inr: int | None = None
+    service_credit_monthly_cap_inr: int | None = None
 
 
 def _unit(raw: str) -> str:
@@ -45,11 +46,19 @@ def parse_agreement_overrides(text: str | None) -> AgreementOverrides:
             targets[severity] = (value, unit)
     threshold = re.search(r"more than\s+(\d+(?:\.\d+)?)\s+hours?\s+past", normalized, re.IGNORECASE)
     amount = re.search(r"INR\s*([\d,]+)\s+service\s+credit", normalized, re.IGNORECASE)
-    cap = re.search(r"capped at\s+INR\s*([\d,]+)", normalized, re.IGNORECASE)
+    # "Monthly aggregate service credits are capped at INR X" limits the month's total, not one credit.
+    monthly_cap = re.search(r"monthly\s+aggregate[^.]*?capped at\s+INR\s*([\d,]+)", normalized, re.IGNORECASE)
+    cap = None
+    for match in re.finditer(r"capped at\s+INR\s*([\d,]+)", normalized, re.IGNORECASE):
+        if monthly_cap and match.start(1) == monthly_cap.start(1):
+            continue
+        cap = match
+        break
     return AgreementOverrides(
         cancellation_fee_waived=bool(re.search(r"BOOKED\s+shipment\s+before\s+pickup\s+with\s+no\s+cancellation\s+fee", normalized, re.IGNORECASE)),
         sla_targets=targets,
         service_credit_threshold_hours=float(threshold.group(1)) if threshold else None,
         service_credit_amount_inr=int(amount.group(1).replace(",", "")) if amount else None,
         service_credit_cap_inr=int(cap.group(1).replace(",", "")) if cap else None,
+        service_credit_monthly_cap_inr=int(monthly_cap.group(1).replace(",", "")) if monthly_cap else None,
     )

@@ -15,8 +15,8 @@
         <select id="user-select"></select>
         <div id="context-caption" class="muted"></div>
       </div>
-      <nav>
-        <button class="nav-item active" data-view="chat"><span>◌</span> Customer support</button>
+      <nav aria-label="Views">
+        <button class="nav-item active" data-view="chat" aria-current="page"><span>◌</span> Customer support</button>
         <button class="nav-item" data-view="dashboard"><span>▦</span> Operations dashboard</button>
       </nav>
       <div class="sidebar-note"><span class="status-dot"></span><div><strong>Dataset anchored</strong><small>16 Aug 2026 · 11:00 IST</small></div></div>
@@ -24,11 +24,11 @@
     <main class="main">
       <header class="topbar"><div><p class="eyebrow" id="view-eyebrow">CUSTOMER SUPPORT</p><h1 id="view-title">How can we help?</h1></div><div class="topbar-badge">Evidence-first agent <span class="green-dot"></span></div></header>
       <section id="chat-view" class="view">
-        <div id="conversation" class="conversation">
+        <div id="conversation" class="conversation" aria-live="polite" aria-label="Conversation">
           <div class="welcome-card"><div class="welcome-icon">✦</div><div><h2>Ask about orders, policies, or tickets.</h2><p>ParcelPilot combines current policies, account agreements, and operational data. Every answer shows the sources and tools used.</p></div></div>
-          <div class="suggestions"><button data-suggestion="Can Northstar cancel ORD-1001 without a cancellation fee?">Cancellation decision</button><button data-suggestion="Does LumenWorks qualify for a service credit for ORD-2002?">Service credit</button><button data-suggestion="Is TKT-501 urgent?">Ticket urgency</button><button data-suggestion="Show me ORD-2001.">Authorization check</button></div>
+          <div class="suggestions" id="suggestions"></div>
         </div>
-        <form id="chat-form" class="composer"><textarea id="message" rows="2" placeholder="Ask a question about an order, ticket, policy, or issue…"></textarea><button class="send" type="submit">Send <span>↗</span></button><p>Deterministic controls protect account data, calculations, and actions.</p></form>
+        <form id="chat-form" class="composer"><textarea id="message" rows="2" maxlength="4000" aria-label="Message" placeholder="Ask a question about an order, ticket, policy, or issue…"></textarea><button class="send" type="submit">Send <span>↗</span></button><p>Enter to send · Shift+Enter for a new line · Deterministic controls protect account data, calculations, and actions.</p></form>
       </section>
       <section id="dashboard-view" class="view hidden"><div id="dashboard-content"></div></section>
     </main>

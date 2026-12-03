@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from dataclasses import asdict
@@ -34,6 +35,10 @@ from app.domain.severity import classify_severity
 from app.domain.serialization import account_dict
 from app.domain.source_resolution import applicable_sources
 from app.retrieval.service import DocumentRetriever
+from app.services.action_service import cancel_action
+
+
+logger = logging.getLogger("parcelpilot.agent")
 
 
 def snapshot_time(db: Session) -> datetime:
@@ -51,6 +56,15 @@ def _account_label(ctx: UserContext, db: Session) -> dict[str, Any]:
     return {"user_id": ctx.user_id, "role": ctx.role, "account_id": ctx.account_id, "label": account.account_name if account else ctx.account_id}
 
 
+def _format_target(value: int, unit: str) -> str:
+    label = unit.replace("_", " ")
+    if value == 1 and label.endswith("s"):
+        label = label[:-1]
+    if value != 1 and not label.endswith("s"):
+        label += "s"
+    return f"{value} {label}"
+
+
 class AgentEngine:
     def __init__(self, db: Session, user: UserContext, llm_provider: LLMProvider, retriever: DocumentRetriever):
         self.db = db
@@ -58,6 +72,7 @@ class AgentEngine:
         self.llm_provider = llm_provider
         self.state = AgentState(user_context=user)
         self.ctx = ToolContext(db=db, user=user, snapshot_time=snapshot_time(db), retriever=retriever)
+        self.created_action: Action | None = None
 
     def handle(self, message: str) -> dict[str, Any]:
         intent = extract_intent(message)
@@ -85,9 +100,15 @@ class AgentEngine:
         except AuthorizationError:
             answer, confidence = "I can’t provide that record because it is outside your authorized account context.", "high"
         except Exception:
+            logger.exception("Agent workflow failed for intent %s", intent.name)
             answer, confidence = "I couldn’t retrieve the required operational data right now, so I can’t safely determine the answer.", "low"
         pending = self._pending_action()
-        answer = synthesize_answer(self.llm_provider, message, answer, self._unique_sources())
+        try:
+            answer = synthesize_answer(self.llm_provider, message, answer, self._unique_sources())
+        except Exception:
+            # The deterministic draft is authoritative; the LLM only rewrites it for clarity.
+            # If the rewrite fails, return the draft instead of failing the whole request.
+            logger.exception("Answer synthesis failed; returning deterministic draft")
         self.state.final_answer = answer
         self.state.confidence = confidence
         self.state.retrieved_sources = self._unique_sources()
@@ -127,6 +148,8 @@ class AgentEngine:
         decision = calculate_service_credit_tool(self.ctx, order, agreement)
         if decision.eligible is None:
             return f"I can’t safely promise a service credit. {decision.reason}", "low"
+        if not decision.eligible and decision.delay_hours is not None and decision.delay_hours <= 0:
+            return f"Not eligible. {decision.reason}", "high"
         if not decision.eligible:
             return f"Not eligible under the available data. Delay was {decision.delay_hours:g} hours versus the applicable threshold of more than {decision.threshold_hours:g} hours, and all required fault conditions must be satisfied.", "high"
         approval = " Manager approval is required." if decision.approval_required else ""
@@ -145,24 +168,43 @@ class AgentEngine:
         sla = calculate_sla_tool(self.ctx, ticket, severity, account, agreement)
         escalation = " Immediate escalation is recommended." if severity == "P1" else ""
         breach = " The response target is already breached." if sla.breached else (" This is approaching its response target." if sla.risk else "")
-        return f"{intent.ticket_id} is {severity}. {severity_reason} {account['account_name']} target: {sla.target_value} {sla.target_unit}. {sla.reason}{breach}{escalation}", "high"
+        return f"{intent.ticket_id} is {severity}. {severity_reason} {account['account_name']} target: {_format_target(sla.target_value, sla.target_unit)}. {sla.reason}{breach}{escalation}", "high"
 
     def _escalation(self, intent: Intent, message: str) -> tuple[str, str]:
         if not intent.ticket_id:
             return "Please provide the ticket ID to prepare an escalation.", "medium"
         ticket = get_ticket(self.ctx, intent.ticket_id)
+        if re.search(r"\b(cancel|withdraw|undo|revoke|stop)\b", message, re.IGNORECASE):
+            return self._withdraw_escalation(intent.ticket_id)
         account = get_account(self.ctx, ticket["account_id"])
         severity, reason = classify_severity(ticket["subject"] + " " + ticket["description"])
         action = create_escalation_tool(self.ctx, ticket, severity, reason)
+        self.created_action = action
         return f"I prepared a {severity} escalation for {intent.ticket_id} ({account['account_name']}). {reason} No state-changing action has executed yet. Please confirm with the action card or POST /api/actions/{action.action_id}/confirm.", "high"
+
+    def _withdraw_escalation(self, ticket_id: str) -> tuple[str, str]:
+        proposals = list(self.db.scalars(
+            select(Action).where(Action.action_type == "create_escalation", Action.target_id == ticket_id, Action.status == "PROPOSED", Action.user_id == self.user.user_id)
+        ))
+        if not proposals:
+            return f"There is no pending (unconfirmed) escalation for {ticket_id} to withdraw. An escalation that has already executed cannot be undone from chat; contact the support team to reverse it.", "high"
+        for action in proposals:
+            self.ctx.call("cancel_escalation", lambda action_id=action.action_id: cancel_action(self.db, action_id, self.user))
+        return f"Withdrew {len(proposals)} pending escalation proposal(s) for {ticket_id}. Nothing had been executed, and no new escalation was created.", "high"
 
     def _product(self, message: str) -> tuple[str, str]:
         search_documents_tool(self.ctx, "bulk upload supported CSV row limit KI-208 workaround", False)
-        rows = re.search(r"((?:4[,.]?200|4200|3[,.]?500|3500|[0-9]{1,3}(?:,[0-9]{3})?))\s*row", message, re.IGNORECASE)
+        rows = re.search(r"(\d{1,3}(?:,\d{3})+|\d+)\s*-?\s*rows?", message, re.IGNORECASE)
+        if self.user.is_internal and not self.user.account_id:
+            return "Bulk Upload is available on Growth and Enterprise (not Standard) with a documented limit of 5,000 rows per CSV. KI-208 reports intermittent failures above approximately 3,000 rows; the workaround is to split files below 3,000 rows. Tell me the customer account or ticket ID to check a specific plan.", "medium"
         account = get_account(self.ctx)
         if account["plan"] == "Standard":
             return "Bulk Upload is not included on the Standard plan.", "high"
         row_count = int(rows.group(1).replace(",", "")) if rows else None
+        if row_count and row_count > 5000:
+            return f"A {row_count:,}-row CSV exceeds the documented 5,000-row Bulk Upload limit for {account['plan']}. Split it into files below 3,000 rows (KI-208 reports intermittent failures above approximately 3,000 rows).", "high"
+        if row_count and row_count <= 3000:
+            return f"A {row_count:,}-row CSV is within the documented 5,000-row limit for {account['plan']} and below the approximately 3,000-row threshold where KI-208 failures have been reported.", "high"
         if row_count and row_count <= 5000:
             return f"A {row_count:,}-row CSV is within the documented 5,000-row limit for {account['plan']}. However, KI-208 reports intermittent failures above approximately 3,000 rows. Split the upload into files below 3,000 rows; individual shipment creation is unaffected.", "high"
         return f"Bulk Upload supports up to 5,000 rows for {account['plan']}. Please provide the row count if you need a specific assessment; above approximately 3,000 rows, KI-208 may cause intermittent failures.", "high"
@@ -208,8 +250,10 @@ class AgentEngine:
         return list(unique.values())
 
     def _pending_action(self) -> dict[str, Any] | None:
-        action = self.db.scalar(select(Action).where(Action.status == "PROPOSED", Action.user_id == self.user.user_id).order_by(Action.created_at.desc()))
-        if not action:
+        # Only surface an action proposed by *this* request. Re-surfacing the user's latest
+        # PROPOSED action on every reply attached old confirmation cards to unrelated answers.
+        action = self.created_action
+        if not action or action.status != "PROPOSED":
             return None
         payload = json.loads(action.payload_json)
         return {"id": action.action_id, "type": action.action_type, "status": action.status, "target_id": action.target_id, "summary": f"{payload['severity']} escalation for {payload['ticket_id']}: {payload['summary']}"}

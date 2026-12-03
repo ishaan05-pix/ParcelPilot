@@ -21,13 +21,20 @@ def extract_intent(message: str) -> Intent:
     historical = any(word in lowered for word in ("old ticket", "historical", "outdated", "deprecated", "old policy", "previous answer"))
     if ticket and ("250" in lowered or "cancellation fee" in lowered) and ("why" in lowered or "different" in lowered):
         historical = True
+    mentions_escalation = any(x in lowered for x in ("escalate", "escalation"))
+    mentions_credit = "service credit" in lowered or any(x in lowered for x in ("pickup late", "pickup delay", "late pickup", "missed pickup")) or (
+        re.search(r"\bcredit\b", lowered) is not None and "credit card" not in lowered
+    )
     if historical:
         name = "historical_policy"
+    elif mentions_escalation and not order_id:
+        # "Cancel the escalation for TKT-501" is about the escalation, not an order cancellation.
+        name = "escalation"
     elif any(x in lowered for x in ("cancel", "cancellation")):
         name = "cancellation"
-    elif any(x in lowered for x in ("service credit", "credit", "pickup late", "pickup delay")):
+    elif mentions_credit:
         name = "service_credit"
-    elif any(x in lowered for x in ("escalate", "escalation")):
+    elif mentions_escalation:
         name = "escalation"
     elif any(x in lowered for x in ("sla", "urgent", "severity", "priority")) or ticket_id:
         name = "ticket_investigation"

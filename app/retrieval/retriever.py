@@ -5,13 +5,6 @@ from sqlalchemy.orm import Session
 from app.retrieval.service import DocumentRetriever
 
 
-STOPWORDS = {"the", "a", "an", "is", "are", "can", "for", "to", "of", "and", "my", "me", "does", "why", "what", "with"}
-
-
-def _tokens(text: str) -> set[str]:
-    return {token for token in re.findall(r"[a-z0-9_-]+", text.lower()) if token not in STOPWORDS and len(token) > 1}
-
-
 def search_documents(
     db: Session,
     query: str,

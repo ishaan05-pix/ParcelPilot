@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +18,7 @@ from app.core.logging import configure_logging
 from app.core.security import AuthenticationError, UserContext, get_user_context
 from app.data.db import Base, SessionLocal, engine, get_db
 from app.data.ingest import ingest
-from app.data.models import Action, Account
+from app.data.models import Account
 from app.schemas.actions import ActionCancelRequest, ActionConfirmRequest
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.action_service import cancel_action, confirm_action
@@ -24,8 +28,6 @@ from app.retrieval.service import QdrantDocumentRetriever
 
 
 configure_logging()
-app = FastAPI(title="ParcelPilot AI Support Agent", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["*"], allow_headers=["*"])
 
 llm_provider = None
 document_retriever = None
@@ -38,7 +40,6 @@ def authenticated_user(user_id: str) -> UserContext:
         raise HTTPException(status_code=401, detail="Authentication required") from exc
 
 
-@app.on_event("startup")
 def startup() -> None:
     global llm_provider, document_retriever
     settings.validate_production_integrations()
@@ -48,6 +49,16 @@ def startup() -> None:
     with SessionLocal() as db:
         if db.scalar(select(Account)) is None:
             ingest(db=db)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    startup()
+    yield
+
+
+app = FastAPI(title="ParcelPilot AI Support Agent", version="1.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/health")
@@ -92,19 +103,23 @@ def cancel(action_id: str, request: ActionCancelRequest, db: Session = Depends(g
 
 
 @app.get("/api/internal/dashboard")
-def dashboard(user_id: str = "user-support-001", db: Session = Depends(get_db)) -> dict:
+def dashboard(user_id: str, db: Session = Depends(get_db)) -> dict:
     if not authenticated_user(user_id).is_internal:
         raise HTTPException(status_code=403, detail="Internal support role required")
     return build_dashboard(db)
 
 
-frontend_dir = settings.dataset_path.parent.parent.parent / "frontend" / "static"
+# Resolve the frontend from the package location, not from DATASET_PATH, so pointing the
+# dataset elsewhere does not silently remove the UI.
+frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "static"
 if frontend_dir.exists():
     app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
 
 
 @app.get("/{path:path}")
 def frontend(path: str = ""):
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not found")
     index = frontend_dir / "index.html"
     if index.exists():
         return FileResponse(index)

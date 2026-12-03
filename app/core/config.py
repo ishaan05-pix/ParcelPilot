@@ -2,12 +2,20 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def _time_from_env(name: str, default: str) -> time:
+    return time.fromisoformat(os.getenv(name, default))
+
+
+def _weekdays_from_env(name: str, default: str) -> frozenset[int]:
+    return frozenset(int(x) for x in os.getenv(name, default).split(",") if x.strip())
 
 
 def _path_from_env(name: str, default: str) -> Path:
@@ -33,6 +41,10 @@ class Settings:
     qdrant_url: str = os.getenv("QDRANT_URL", "")
     qdrant_api_key: str = os.getenv("QDRANT_API_KEY", "")
     qdrant_collection: str = os.getenv("QDRANT_COLLECTION", "parcelpilot_documents")
+    # Support business hours (not defined in the source pack). Weekdays: 0=Monday ... 6=Sunday.
+    business_hours_start: time = _time_from_env("BUSINESS_HOURS_START", "09:00")
+    business_hours_end: time = _time_from_env("BUSINESS_HOURS_END", "18:00")
+    business_weekdays: frozenset[int] = _weekdays_from_env("BUSINESS_WEEKDAYS", "0,1,2,3,4")
     cors_origins: tuple[str, ...] = tuple(
         x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:8000").split(",") if x.strip()
     )

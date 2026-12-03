@@ -7,6 +7,7 @@ import re
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.data.db import Base
 from app.data.ingest import ingest
@@ -84,7 +85,7 @@ def build_agent(db, user_id="user-northstar-001"):
 
 @pytest.fixture()
 def db():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         ingest(PACK / "ParcelPilot_Assessment_Data.xlsx", PACK, session, FixtureProvider(), FixtureVectorStore())

@@ -39,7 +39,7 @@ Or:
 docker compose up --build
 ```
 
-Copy `.env.example` to `.env`, then set `MISTRAL_API_KEY` and `QDRANT_URL`. The application intentionally fails startup when either production integration is missing. Never commit secrets.
+Copy `.env.example` to `.env`, then set `MISTRAL_API_KEY` and `QDRANT_URL`. Business-hour and business-day SLA targets count only support business hours (default Monday–Friday 09:00–18:00, set with `BUSINESS_HOURS_START`, `BUSINESS_HOURS_END`, `BUSINESS_WEEKDAYS`); plain minute/hour targets such as Enterprise P1 "30 minutes, 24x7" run on wall-clock time. The application intentionally fails startup when either production integration is missing. Never commit secrets.
 
 For local Qdrant, run `docker compose up qdrant -d` and keep `QDRANT_URL=http://localhost:6333`. Mistral embeddings are required during ingestion and Mistral chat is required during requests.
 
@@ -65,7 +65,7 @@ Agreement-specific cancellation, credit, and SLA rules are parsed from the suppl
 - `Does LumenWorks qualify for a service credit for ORD-2002?`
 - `The SwiftShip driver picked up my order 10 minutes ago but it still says BOOKED.`
 - `Is TKT-501 urgent?`
-- `Escalate TKT-501.` Then confirm in the action card.
+- `Escalate TKT-501.` Then confirm in the action card, or say `Cancel the escalation for TKT-501` to withdraw an unconfirmed proposal.
 - `Show me ORD-2001.` while acting as the Northstar user to see the privacy-safe denial.
 
 ## Source reliability and security

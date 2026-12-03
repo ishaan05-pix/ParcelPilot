@@ -4,7 +4,8 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: sqlite:///./parcelpilot.db
+      # Keep the SQLite file on the mounted volume so actions and audit logs survive restarts.
+      DATABASE_URL: sqlite:////app/data/parcelpilot.db
       DATASET_PATH: candidate_pack/AI Agent Assessment - Candidate Pack/ParcelPilot_Assessment_Data.xlsx
       DOCUMENTS_PATH: candidate_pack/AI Agent Assessment - Candidate Pack
       MISTRAL_API_KEY: ${MISTRAL_API_KEY}
